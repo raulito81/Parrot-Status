@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1] - 2026-10-29
+
+### Fixed
+- The headset was not detected when it connected after the app had started (for example, when the app opens at login and the headset is turned on later). The app now asks macOS for the services of a newly connected audio device and tries again, up to 3 times, 3 seconds apart.
+- Connection messages in the system log (Console) are no longer hidden as `<private>`.
+
 ## [1.1.0] - 2026-10-28
 
 ### Added

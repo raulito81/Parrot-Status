@@ -10,6 +10,10 @@
 #import <IOBluetooth/IOBluetooth.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <UserNotifications/UserNotifications.h>
+#import <os/log.h>
+
+// NSLog marks every argument as <private> in the unified log; this keeps them readable
+#define PSLog(...) os_log(OS_LOG_DEFAULT, "%{public}@", [NSString stringWithFormat:__VA_ARGS__])
 
 typedef NS_ENUM(NSInteger, PSState) {
 	PSAskingStateInit,
@@ -43,6 +47,7 @@ typedef NS_ENUM(NSInteger, PSState) {
 	BOOL headDetection;
 	NSInteger autoPowerOff;
 	NSMutableSet * supportedPaths; // GET paths the connected headset answered without error
+	NSInteger connectAttempt;
 	CFAbsoluteTime showUntilDate;
 }
 
@@ -73,7 +78,7 @@ static NSDictionary * roomSizeNames(void) {
 	if(![userDefaults boolForKey:@"LoginItemConfigured"]) {
 		NSError * error = nil;
 		if(![[SMAppService mainAppService] registerAndReturnError:&error])
-			NSLog(@"Failed to register login item: %@", error);
+			PSLog(@"Failed to register login item: %@", error);
 		[userDefaults setBool:YES forKey:@"LoginItemConfigured"];
 	}
 }
@@ -96,7 +101,7 @@ static NSDictionary * roomSizeNames(void) {
 	notificationCenter.delegate = self;
 	[notificationCenter requestAuthorizationWithOptions:UNAuthorizationOptionAlert|UNAuthorizationOptionSound completionHandler:^(BOOL granted, NSError * error) {
 		if(error)
-			NSLog(@"Notification authorization failed: %@", error);
+			PSLog(@"Notification authorization failed: %@", error);
 	}];
 	[IOBluetoothDevice registerForConnectNotifications:self selector:@selector(connected:fromDevice:)];
 }
@@ -322,43 +327,82 @@ static NSArray * uuidServicesZik2 = nil;
         IOBluetoothSDPUUID * uuidZik2Blutooth = [IOBluetoothSDPUUID uuidWithBytes:uuidZik2buf length:16];
         uuidServicesZik2 = @[uuidZik2Blutooth];
 });
+	connectAttempt = 0;
+	[self connectToDevice:device];
+}
+
+// Right after the headset connects, macOS may not know its services yet (no SDP record),
+// or the RFCOMM channel may not open. Audio devices are queried and tried again a few times.
+- (void)connectToDevice:(IOBluetoothDevice *)device
+{
 	NSArray * services = device.services;
+	BOOL found = NO;
 	for (IOBluetoothSDPServiceRecord * service in services) {
 		if([service matchesUUIDArray:uuidServices]
            || [service matchesUUIDArray:uuidServicesZik2]) {
+			found = YES;
 			IOReturn res = [service getRFCOMMChannelID:&channelId];
 			if(res != kIOReturnSuccess)
 			{
-				NSLog(@"Failed to connect to %@", device.nameOrAddress);
+				PSLog(@"Failed to get the RFCOMM channel of %@ (0x%x)", device.nameOrAddress, res);
+				break;
 			}
-			else {
-				NSLog(@"Connected to %@", device.nameOrAddress);
-				IOBluetoothRFCOMMChannel * rfCommChannel;
-				res = [device openRFCOMMChannelSync:&rfCommChannel withChannelID:channelId delegate:self];
-				if(res != kIOReturnSuccess) {
-					NSLog(@"Failed to open channel to %@ (0x%x)", device.nameOrAddress, res);
-					return;
-				}
-				mRfCommChannel = rfCommChannel;
-				unsigned char buffer[] = {0x00,0x03,0x00};
-				state = PSAskingStateInit;
-				res = [rfCommChannel writeSync:buffer length:3];
-				if(res != kIOReturnSuccess) {
-					NSLog(@"Failed to send init to %@ (0x%x)", device.nameOrAddress, res);
-					return;
-				}
-				[device registerForDisconnectNotification:self selector:@selector(disconnected:fromDevice:)];
+			PSLog(@"Connected to %@", device.nameOrAddress);
+			IOBluetoothRFCOMMChannel * rfCommChannel;
+			res = [device openRFCOMMChannelSync:&rfCommChannel withChannelID:channelId delegate:self];
+			if(res != kIOReturnSuccess) {
+				PSLog(@"Failed to open channel to %@ (0x%x)", device.nameOrAddress, res);
+				break;
 			}
+			mRfCommChannel = rfCommChannel;
+			unsigned char buffer[] = {0x00,0x03,0x00};
+			state = PSAskingStateInit;
+			res = [rfCommChannel writeSync:buffer length:3];
+			if(res != kIOReturnSuccess) {
+				PSLog(@"Failed to send init to %@ (0x%x)", device.nameOrAddress, res);
+				break;
+			}
+			[device registerForDisconnectNotification:self selector:@selector(disconnected:fromDevice:)];
+			return;
 		}
 	}
+	if(device.deviceClassMajor != kBluetoothDeviceClassMajorAudio)
+		return;
+	if(connectAttempt >= 3) {
+		PSLog(@"Giving up on %@ after %li attempts", device.nameOrAddress, (long)connectAttempt);
+		return;
+	}
+	connectAttempt++;
+	PSLog(@"%@ connected but %@; trying again in 3 s (attempt %li)", device.nameOrAddress, found ? @"the channel did not open" : [NSString stringWithFormat:@"none of its %lu services is a Parrot Zik one", (unsigned long)services.count], (long)connectAttempt);
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+		if(!device.isConnected)
+			return;
+		if(found) {
+			[self connectToDevice:device];
+		}
+		else {
+			IOReturn res = [device performSDPQuery:self];
+			if(res != kIOReturnSuccess) {
+				PSLog(@"SDP query of %@ failed to start (0x%x)", device.nameOrAddress, res);
+				[self connectToDevice:device];
+			}
+		}
+	});
 }
+
+- (void)sdpQueryComplete:(IOBluetoothDevice *)device status:(IOReturn)status
+{
+	PSLog(@"SDP query of %@ finished (0x%x), %lu services", device.nameOrAddress, status, (unsigned long)device.services.count);
+	[self connectToDevice:device];
+}
+
 - (void)disconnected:(IOBluetoothUserNotification *)note fromDevice:(IOBluetoothDevice *)device
 {
 	NSArray * services = device.services;
 	for (IOBluetoothSDPServiceRecord * service in services) {
 		if([service matchesUUIDArray:uuidServices]
            || [service matchesUUIDArray:uuidServicesZik2]) {
-			NSLog(@"Disconnected from %@", device.nameOrAddress);
+			PSLog(@"Disconnected from %@", device.nameOrAddress);
 			state = PSAskingStateInit;
 			[supportedPaths removeAllObjects];
 			[self updateStatusItem];
@@ -379,7 +423,7 @@ static NSArray * uuidServicesZik2 = nil;
 //	IOReturn res = [mRfCommChannel writeSync:(void *)[requestData bytes] length:[requestData length]];
 	IOReturn res = [mRfCommChannel writeAsync:(void *)[requestData bytes] length:[requestData length] refcon:NULL];
 	if(res != kIOReturnSuccess)
-		NSLog(@"Failed to send %@ (0x%x)", request, res);
+		PSLog(@"Failed to send %@ (0x%x)", request, res);
 }
 
 - (void) handleAnswer:(NSXMLDocument*) xmlDocument {
@@ -439,7 +483,7 @@ static NSArray * uuidServicesZik2 = nil;
 				UNNotificationRequest * request = [UNNotificationRequest requestWithIdentifier:[[NSUUID UUID] UUIDString] content:userNotification trigger:nil];
 				[[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:request withCompletionHandler:^(NSError * error) {
 					if(error)
-						NSLog(@"Failed to deliver notification: %@", error);
+						PSLog(@"Failed to deliver notification: %@", error);
 				}];
 			}
 		}
@@ -490,7 +534,7 @@ static NSArray * uuidServicesZik2 = nil;
 		// Already logged in full by rfcommChannelData:
 	}
 	else {
-		NSLog(@"Unknown answer : %@ %@ ",path,xmlDocument);
+		PSLog(@"Unknown answer : %@ %@ ",path,xmlDocument);
 	}
 	[self menuNeedsUpdate:statusItem.menu];
 	[statusItem.menu update];
@@ -539,7 +583,7 @@ static NSArray * uuidServicesZik2 = nil;
 				[self sendRequest:[NSString stringWithFormat:@"GET %@",path]];
 			}
 			else {
-				NSLog(@"Unknown callback %@",xmlDocument);
+				PSLog(@"Unknown callback %@",xmlDocument);
 			}
 			break;
 		}
@@ -548,7 +592,7 @@ static NSArray * uuidServicesZik2 = nil;
 				state = PSAskingStateConnected;
 				unsigned char buffer[] = {0x00,0x03,0x02};
 				if(![data isEqualToData:[NSData dataWithBytes:buffer length:3]])
-					NSLog(@"Received unknown init data: %@", data);
+					PSLog(@"Received unknown init data: %@", data);
 				[self sendRequest:@"GET /api/software/version/get"];
 				[self sendRequest:@"GET /api/bluetooth/friendlyname/get"];
 				[self sendRequest:@"GET /api/system/battery/get"];
@@ -684,7 +728,7 @@ static NSArray * uuidServicesZik2 = nil;
 	NSError * error = nil;
 	BOOL success = service.status == SMAppServiceStatusEnabled ? [service unregisterAndReturnError:&error] : [service registerAndReturnError:&error];
 	if(!success) {
-		NSLog(@"Failed to change login item: %@", error);
+		PSLog(@"Failed to change login item: %@", error);
 		if(service.status == SMAppServiceStatusRequiresApproval)
 			[SMAppService openSystemSettingsLoginItems];
 	}
