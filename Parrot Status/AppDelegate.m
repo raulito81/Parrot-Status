@@ -327,6 +327,12 @@ static NSArray * uuidServicesZik2 = nil;
         IOBluetoothSDPUUID * uuidZik2Blutooth = [IOBluetoothSDPUUID uuidWithBytes:uuidZik2buf length:16];
         uuidServicesZik2 = @[uuidZik2Blutooth];
 });
+	// macOS can report the same headset as connected again while its RFCOMM channel is still open.
+	// Sending the init again gets no answer and would leave the app stuck as not connected.
+	if(state == PSAskingStateConnected && mRfCommChannel.isOpen && [[mRfCommChannel getDevice] isEqual:device]) {
+		PSLog(@"%@ connected again, already connected to it", device.nameOrAddress);
+		return;
+	}
 	connectAttempt = 0;
 	[self connectToDevice:device];
 }
