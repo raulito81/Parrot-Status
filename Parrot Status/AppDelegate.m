@@ -327,6 +327,12 @@ static NSArray * uuidServicesZik2 = nil;
         IOBluetoothSDPUUID * uuidZik2Blutooth = [IOBluetoothSDPUUID uuidWithBytes:uuidZik2buf length:16];
         uuidServicesZik2 = @[uuidZik2Blutooth];
 });
+	// macOS can report the same headset as connected again while its RFCOMM channel is still open.
+	// Sending the init again gets no answer and would leave the app stuck as not connected.
+	if(state == PSAskingStateConnected && mRfCommChannel.isOpen && [[mRfCommChannel getDevice] isEqual:device]) {
+		PSLog(@"%@ connected again, already connected to it", device.nameOrAddress);
+		return;
+	}
 	connectAttempt = 0;
 	[self connectToDevice:device];
 }
@@ -444,10 +450,17 @@ static NSArray * uuidServicesZik2 = nil;
 		name = [[[[xmlDocument nodesForXPath:@"//bluetooth" error:NULL] lastObject] attributeForName:@"friendlyname"] stringValue];
 	}
 	else if([path isEqualToString:@"/api/system/battery/get"]) {
-		char newBatteryLevel = [[[[[xmlDocument nodesForXPath:@"//battery" error:NULL] lastObject] attributeForName:@"level"] stringValue] intValue];
-        if(newBatteryLevel == '\0')
-            //Zik 2
-            newBatteryLevel = [[[[[xmlDocument nodesForXPath:@"//battery" error:NULL] lastObject] attributeForName:@"percent"] stringValue] intValue];
+		NSXMLElement * battery = [[xmlDocument nodesForXPath:@"//battery" error:NULL] lastObject];
+		NSString * levelString = [[battery attributeForName:@"level"] stringValue];
+		if(levelString.length == 0)
+			levelString = [[battery attributeForName:@"percent"] stringValue]; // Zik 2
+		// Right after it is switched on, the Zik 1 answers level="" until it has measured the battery
+		// (a few seconds later it notifies the real level). Reading it as 0% would warn of a low battery.
+		if(levelString.length == 0) {
+			PSLog(@"Battery level not known yet: %@", battery.XMLString);
+			return;
+		}
+		char newBatteryLevel = (char)levelString.intValue;
 		batteryCharging = [[[[[xmlDocument nodesForXPath:@"//battery" error:NULL] lastObject] attributeForName:@"state"] stringValue] isEqualToString:@"charging"];
 		
 		if([[NSUserDefaults standardUserDefaults] boolForKey:@"ShowBatteryNotifications"] && batteryCharging == NO) {

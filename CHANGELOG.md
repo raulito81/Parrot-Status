@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.2] - 2026-11-26
+
+### Fixed
+- A "20% of battery remaining" notification appeared right after turning the headset on. The headset reports an empty battery level until it has measured it, and the app read it as 0%; it now waits for the real level.
+- The app could stay as not connected, showing an old battery level, when macOS reported the headset as connected again while it was already connected.
+
 ## [1.1.1] - 2026-10-29
 
 ### Fixed

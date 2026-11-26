@@ -12,7 +12,13 @@ cp -R "build/Build/Products/Release/Parrot Status.app" /Applications/
 open "/Applications/Parrot Status.app"
 ```
 
-`build/` está en `.gitignore`. No hay tests útiles (`Parrot StatusTests` es la plantilla vacía de Xcode): la prueba es instalarla y usarla con los cascos (skill `/build`).
+`build/` está en `.gitignore`. La prueba de verdad es instalarla y usarla con los cascos (skill `/build`). Los tests XCTest de `Parrot StatusTests/` se ejecutan con:
+
+```bash
+xcodebuild -project "Parrot Status.xcodeproj" -scheme "Parrot Status" -configuration Debug -derivedDataPath build ENABLE_HARDENED_RUNTIME=NO test
+```
+
+`ENABLE_HARDENED_RUNTIME=NO` hace falta porque, con el hardened runtime y la firma ad hoc, macOS no deja cargar el bundle de tests dentro de la app ("different Team IDs"). Se pone solo en la orden, no en el proyecto: la app instalada necesita el hardened runtime.
 
 ## Arquitectura
 
@@ -47,3 +53,11 @@ open "/Applications/Parrot Status.app"
 - `/check`: compila en Release sin avisos y comprueba el `.app` (arquitectura, `Info.plist`, firma y permisos).
 - `/build`: compila, instala en `/Applications` y abre la app para probarla con los cascos.
 - `/release`: cerrar una versión y mezclar con `main`.
+
+## Agentes
+
+- `developer` (`.claude/agents/developer.md`): solo escribe en `Parrot Status/` y `Parrot Status.xcodeproj/`. También registra en el proyecto los ficheros de test nuevos de qa.
+- `qa` (`.claude/agents/qa.md`): solo escribe en `Parrot StatusTests/` y `qa/` (planes de prueba a mano y scripts). Si encuentra un fallo en la app, escribe el test que falla y lo describe; no lo arregla.
+- Los límites los aplica `.claude/hooks/guard-paths.py` (hook `PreToolUse` en el frontmatter de cada agente). En `Edit`/`Write` es estricto; en `Bash` es aproximado: detecta comandos que escriben (`>`, `sed -i`, `cp`, `rm`…) sobre carpetas ajenas y cualquier `git commit`/`merge`/`switch`…
+- Ninguno de los dos hace commits ni toca `README.md`, `CHANGELOG.md`, `CLAUDE.md` o `.claude/`: eso lo hace la sesión principal con `/release`.
+- Flujo habitual: `developer` hace el cambio → `qa` escribe y ejecuta los tests → si fallan, vuelta a `developer` → el usuario lo prueba con los cascos → `/release`.
