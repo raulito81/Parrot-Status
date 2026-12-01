@@ -48,6 +48,8 @@ typedef NS_ENUM(NSInteger, PSState) {
 	NSInteger autoPowerOff;
 	NSMutableSet * supportedPaths; // GET paths the connected headset answered without error
 	NSInteger connectAttempt;
+	BOOL connectRetryScheduled; // a retry of connectToDevice: is waiting; only one at a time
+	CFAbsoluteTime ignoreConnectUntil; // connect notifications right after a failed attempt are echoes of it
 	CFAbsoluteTime showUntilDate;
 }
 
@@ -333,6 +335,16 @@ static NSArray * uuidServicesZik2 = nil;
 		PSLog(@"%@ connected again, already connected to it", device.nameOrAddress);
 		return;
 	}
+	// A failed attempt to open the channel makes macOS report the headset as connected again, right away.
+	// Starting over on each of those reports reset the attempt count and looped thousands of times per second.
+	if(connectRetryScheduled) {
+		PSLog(@"%@ connected again while waiting to try again, ignored", device.nameOrAddress);
+		return;
+	}
+	if(CFAbsoluteTimeGetCurrent() < ignoreConnectUntil) {
+		PSLog(@"%@ connected again right after a failed attempt, ignored", device.nameOrAddress);
+		return;
+	}
 	connectAttempt = 0;
 	[self connectToDevice:device];
 }
@@ -372,7 +384,11 @@ static NSArray * uuidServicesZik2 = nil;
 			return;
 		}
 	}
+	if(found)
+		ignoreConnectUntil = CFAbsoluteTimeGetCurrent() + 2;
 	if(device.deviceClassMajor != kBluetoothDeviceClassMajorAudio)
+		return;
+	if(connectRetryScheduled)
 		return;
 	if(connectAttempt >= 3) {
 		PSLog(@"Giving up on %@ after %li attempts", device.nameOrAddress, (long)connectAttempt);
@@ -380,7 +396,9 @@ static NSArray * uuidServicesZik2 = nil;
 	}
 	connectAttempt++;
 	PSLog(@"%@ connected but %@; trying again in 3 s (attempt %li)", device.nameOrAddress, found ? @"the channel did not open" : [NSString stringWithFormat:@"none of its %lu services is a Parrot Zik one", (unsigned long)services.count], (long)connectAttempt);
+	connectRetryScheduled = YES;
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+		self->connectRetryScheduled = NO;
 		if(!device.isConnected)
 			return;
 		if(found) {
