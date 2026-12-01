@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.3] - 2026-12-01
+
+### Fixed
+- The app could get stuck as not connected when the headset's control channel did not open right after it connected. Each failed attempt made macOS report the headset as connected again, which restarted the attempts at once (tens of thousands in a few minutes) instead of trying up to 3 times, 3 seconds apart. It now ignores those repeated reports while it waits to try again.
+
 ## [1.1.2] - 2026-11-26
 
 ### Fixed
